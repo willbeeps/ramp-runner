@@ -1,0 +1,1919 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ramp Runner — Open Map Driving Game</title>
+<style>
+  html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b0f14; font-family: 'Segoe UI', Arial, sans-serif; }
+  #game { display:block; width:100%; height:100%; }
+ 
+  #hud {
+    position:fixed; top:14px; left:14px; z-index:10;
+    color:#eafff2; user-select:none; pointer-events:none;
+  }
+  #speedPanel {
+    background:rgba(10,16,14,0.55); border:1px solid rgba(120,255,180,0.25);
+    border-radius:10px; padding:10px 16px; min-width:140px;
+    backdrop-filter: blur(3px);
+  }
+  #speedVal { font-size:34px; font-weight:700; letter-spacing:1px; color:#7cffb2; line-height:1; }
+  #speedUnit { font-size:12px; opacity:0.7; letter-spacing:2px; }
+  #msg {
+    margin-top:10px; font-size:13px; color:#ffd27c; font-weight:600;
+    text-shadow:0 1px 3px rgba(0,0,0,0.6); min-height:18px;
+  }
+ 
+  #controlsHint {
+    position:fixed; bottom:14px; left:14px; z-index:10;
+    color:#bcd; font-size:12px; background:rgba(10,16,14,0.45);
+    border:1px solid rgba(255,255,255,0.12); border-radius:8px;
+    padding:8px 12px; letter-spacing:0.3px; pointer-events:none;
+  }
+ 
+  #startScreen {
+    position:fixed; inset:0; z-index:20; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; text-align:center;
+    background:radial-gradient(circle at 50% 35%, #1a2b22 0%, #0b0f14 75%);
+    color:#eafff2; transition:opacity 0.6s ease;
+  }
+  #startScreen h1 {
+    font-size:54px; margin:0 0 6px 0; letter-spacing:4px; font-weight:800;
+    color:#7cffb2; text-shadow:0 0 24px rgba(124,255,178,0.45);
+  }
+  #startScreen p.tag { margin:0 0 28px 0; color:#9fb; opacity:0.75; letter-spacing:2px; font-size:13px; }
+  #startScreen .panel {
+    background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1);
+    border-radius:12px; padding:20px 28px; max-width:420px; line-height:1.7; font-size:14px; color:#cfe;
+  }
+  #startScreen .panel b { color:#7cffb2; }
+  #startBtn {
+    margin-top:26px; padding:12px 30px; font-size:15px; font-weight:700; letter-spacing:1.5px;
+    background:#7cffb2; color:#06170f; border:none; border-radius:8px; cursor:pointer;
+  }
+  #startBtn:hover { background:#a4ffc9; }
+</style>
+</head>
+<body>
+ 
+  <canvas id="game"></canvas>
+ 
+  <div id="hud">
+    <div id="speedPanel">
+      <span id="speedVal">0</span><span id="speedUnit"> km/h</span>
+    </div>
+    <div id="msg"></div>
+  </div>
+ 
+  <div id="controlsHint">W/&uarr; accelerate &nbsp;·&nbsp; S/&darr; reverse &nbsp;·&nbsp; A D / &larr; &rarr; steer &nbsp;·&nbsp; Space + turn to drift &nbsp;·&nbsp; M mute &nbsp;·&nbsp; R reset</div>
+ 
+  <div id="startScreen">
+    <h1>RAMP RUNNER</h1>
+    <p class="tag">TEN RAMPS — TWO OF THEM HUGE. A RACE TRACK LOOP. HILLS, FORESTS AND LAKES OUT IN THE WILDS.</p>
+    <div class="panel">
+      Drive anywhere inside the barrier wall. Hit a <b>ramp</b> with enough speed to launch
+      clean over the dirt pit beside it — come in too slow and you'll drop into the pit
+      instead. No respawn for that: just steer toward a sloped wall and drive yourself back out.
+      Watch for the two huge <b>orange ramps</b> tucked in opposite corners — they're 2-3x the size
+      of the rest, with a <b>lake</b> waiting beyond them instead of dirt. Only flat-out speed clears it.
+      <br><br>
+      Out past the ramps is a wide <b>race track</b> loop that circles the whole map, walled in
+      with a low barrier and <b>4 entrances</b> to drive on and off it, plus painted lines, a
+      checkered start/finish, and a few <b>grandstands</b> with a crowd watching — and
+      beyond that, rolling <b>hills</b>, patches of <b>forest</b>, and a couple of <b>lakes</b>
+      to splash through.
+      <br><br>
+      Watch what you hit: <b>trees, rocks, boulders and stumps</b> won't budge — ram one
+      straight on and you'll stop dead, clip it at an angle and you'll bounce off instead.
+      <b>Crates, barrels, cones, hay bales and beach balls</b> are lighter than the car, so
+      they'll go flying out of the way.
+      <br><br>
+      <b>W/A/S/D</b> or arrow keys to drive. Hold <b>Space</b> while turning at speed to
+      kick the back end out into a <b>drift</b> — leaves skid marks behind you. There's a
+      little engine/drift/crash sound too — press <b>M</b> any time to mute it. Tap
+      <b>R</b> to reset if you truly get stuck.
+    </div>
+    <button id="startBtn">START ENGINE</button>
+  </div>
+ 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+  "use strict";
+ 
+  /* ============================================================
+     MAP DATA — ramps, canyons (pits), and the playable boundary.
+     Everything below is defined analytically (no height-map
+     image needed) so physics and visuals always match exactly.
+     ============================================================ */
+ 
+  // CORE_HALF is the edge of the original "core" area — every ramp and
+  // dirt pit below still lives inside this square, totally unchanged.
+  const CORE_HALF = 300;
+  // MAP_HALF is the edge of the WHOLE world now — bigger than before, to
+  // fit a new outer ring of race track, hills, forest and lakes around
+  // the core.
+  const MAP_HALF = 450;
+  const PIT_FLOOR_DEPTH = -6;    // how deep a dirt pit's floor sits
+  const PIT_WALL_RUN = 6;        // horizontal run of a pit's sloped wall
+  const LAKE_FLOOR_DEPTH = -7;   // lakes sit a little deeper than dirt pits
+
+  // The race track is a loop running all the way around the core area,
+  // between these two distances from the centre. We measure distance the
+  // "biggest of |x| or |z|" way (not the usual circle way) because that
+  // turns the loop into a square ring, which fits our square map and is
+  // much simpler maths for a square world.
+  const TRACK_INNER = 340;
+  const TRACK_OUTER = 372;
+  const TRACK_BARRIER_THICK = 1.2;  // how thick the new low barrier walls are
+  const TRACK_BARRIER_H = 1.3;      // how tall they stand — low enough to see the stands behind them
+  const TRACK_GATE_HALF = 9;        // half-width of each of the 4 entrance gaps (18 units wide, easy to drive through)
+  const TRACK_CORNER_RADIUS = 55;   // how generously the INNER ring's corners curve, instead of a hard 90° turn
+  const TRACK_CORNER_OFFSET = TRACK_INNER - TRACK_CORNER_RADIUS; // shared centre point for every rounded corner — using the SAME centre for the inner and outer ring keeps the lane a constant width all the way through every turn
+ 
+  // angle convention: forward vector = (sin(angle), cos(angle))
+  const ramps = [
+    { cx: 0,    cz: 55,   angle: 0,            length: 30, width: 12, height: 8,  color: 0xff8c42 },
+    { cx: 70,   cz: -30,  angle: Math.PI / 2,  length: 25, width: 10, height: 7,  color: 0x5fb8ff },
+    { cx: -60,  cz: 30,   angle: -Math.PI / 2, length: 22, width: 10, height: 6,  color: 0xffd34d },
+    { cx: -150, cz: 190,  angle: 0,            length: 34, width: 13, height: 10, color: 0x9b6bff },
+    { cx: 150,  cz: -190, angle: Math.PI,      length: 30, width: 12, height: 9,  color: 0x39c5bb },
+    { cx: 220,  cz: 80,   angle: Math.PI / 2,  length: 28, width: 11, height: 8,  color: 0xff5fa8 },
+    { cx: -220, cz: -80,  angle: -Math.PI / 2, length: 26, width: 10, height: 7,  color: 0x7dff5f },
+    { cx: 0,    cz: -230, angle: Math.PI,      length: 28, width: 11, height: 8,  color: 0xffe14d },
+    // two BIG ramps, roughly 2.5x the size of the regular ones — tucked into
+    // open corners of the core, each with a lake (not a dirt pit) waiting
+    // on the far side for anyone who doesn't carry enough speed
+    { cx: 190,  cz: 240,  angle: 0,            length: 75, width: 26, height: 20, color: 0xffb347, big: true },
+    { cx: -190, cz: -240, angle: Math.PI,      length: 75, width: 26, height: 20, color: 0xffb347, big: true },
+  ];
+ 
+  const pits = [
+    { x1: -18,  x2: 18,   z1: 72,    z2: 104  },  // beyond ramp 1 (widened — was a hair-thin clear margin)
+    { x1: 84,   x2: 109,  z1: -38,   z2: -22  },  // beyond ramp 2 (widened)
+    { x1: -99,  x2: -73,  z1: 18,    z2: 42   },  // beyond ramp 3 (widened)
+    { x1: -42,  x2: -25,  z1: -72,   z2: -50  },  // standalone hazard, no ramp
+    { x1: -172, x2: -128, z1: 209,   z2: 245  },  // beyond ramp 4
+    { x1: 135,  x2: 165,  z1: -243,  z2: -207 },  // beyond ramp 5
+    { x1: 40,   x2: 65,   z1: 130,   z2: 155  },  // standalone hazard
+    { x1: -165, x2: -138, z1: -150,  z2: -122 },  // standalone hazard
+    { x1: 165,  x2: 190,  z1: 45,    z2: 70   },  // standalone hazard
+    { x1: 236,  x2: 270,  z1: 60,    z2: 100  },  // beyond ramp 6
+    { x1: -270, x2: -237, z1: -100,  z2: -60  },  // beyond ramp 7
+    { x1: -22,  x2: 22,   z1: -278,  z2: -245 },  // beyond ramp 8 (widened)
+  ];
+
+  // Lakes behave exactly like dirt pits (a sloped bowl you can drive down
+  // into and back out of) but get a watery colour and a shiny, gently
+  // bobbing water-surface plane on top — see buildLakeWater() further down.
+  const lakes = [
+    { x1: -55, x2: 55,  z1: 388, z2: 435, floorDepth: LAKE_FLOOR_DEPTH }, // big lake, north side
+    { x1: 380, x2: 430, z1: -40, z2: 40,  floorDepth: LAKE_FLOOR_DEPTH }, // smaller pond, east side
+    { x1: 172,  x2: 208,  z1: 280,  z2: 306,  floorDepth: LAKE_FLOOR_DEPTH }, // beyond the NE big ramp
+    { x1: -208, x2: -172, z1: -306, z2: -280, floorDepth: LAKE_FLOOR_DEPTH }, // beyond the SW big ramp
+  ];
+
+  // Short walls that jut partway across the race track's lane, forcing a
+  // weave around them instead of a flat-out straight line. Same angle
+  // convention as ramps: "length" runs along (sin(angle), cos(angle)), and
+  // each one juts in from either the inner or outer edge of the track,
+  // alternating side to side along every straight so it reads as a proper
+  // slalom rather than a single random wall.
+  const chicanes = [
+    { cx: -150, cz: 362,  angle: 0,            length: 20, thick: 2 }, // south straight, juts in from the outer edge
+    { cx: 150,  cz: 350,  angle: 0,            length: 20, thick: 2 }, // south straight, juts in from the inner edge
+    { cx: -150, cz: -362, angle: 0,            length: 20, thick: 2 }, // north straight, outer edge
+    { cx: 150,  cz: -350, angle: 0,            length: 20, thick: 2 }, // north straight, inner edge
+    { cx: 362,  cz: -150, angle: Math.PI / 2,  length: 20, thick: 2 }, // east straight, outer edge
+    { cx: 350,  cz: 150,  angle: Math.PI / 2,  length: 20, thick: 2 }, // east straight, inner edge
+    { cx: -362, cz: -150, angle: -Math.PI / 2, length: 20, thick: 2 }, // west straight, outer edge
+    { cx: -350, cz: 150,  angle: -Math.PI / 2, length: 20, thick: 2 }, // west straight, inner edge
+  ];
+
+  // Forest patches scatter extra trees out in the new wild ring beyond
+  // the track. A few deliberately overlap the track — trees simply never
+  // spawn ON the road, so you get a nice "road cuts through the forest"
+  // look for free.
+  const forestPatches = [
+    { cx: -330, cz: 150,  radius: 90, count: 55 },
+    { cx: 300,  cz: -330, radius: 90, count: 55 },
+    { cx: 400,  cz: 250,  radius: 70, count: 40 },
+    { cx: -260, cz: -400, radius: 70, count: 40 },
+  ];
+
+  function rampHeightAt(r, x, z) {
+    const fx = Math.sin(r.angle), fz = Math.cos(r.angle);   // forward
+    const px = Math.cos(r.angle), pz = -Math.sin(r.angle);  // right
+    const dx = x - r.cx, dz = z - r.cz;
+    const lx = dx * fx + dz * fz;
+    const lz = dx * px + dz * pz;
+    if (Math.abs(lx) <= r.length / 2 && Math.abs(lz) <= r.width / 2) {
+      const t = (lx + r.length / 2) / r.length;
+      return t * r.height;
+    }
+    return null;
+  }
+ 
+  // a pit is a sunken dirt bowl: flat floor in the middle, sloped walls all
+  // around it, so a car that drives in can always drive back out under its
+  // own power instead of needing a respawn.
+  function pitWallRun(p) {
+    const halfW = (p.x2 - p.x1) / 2, halfL = (p.z2 - p.z1) / 2;
+    return Math.max(2, Math.min(PIT_WALL_RUN, halfW - 1, halfL - 1));
+  }
+ 
+  function pitHeightAt(p, x, z) {
+    if (x <= p.x1 || x >= p.x2 || z <= p.z1 || z >= p.z2) return null;
+    const insetDist = Math.min(x - p.x1, p.x2 - x, z - p.z1, p.z2 - z);
+    const run = pitWallRun(p);
+    const floor = p.floorDepth !== undefined ? p.floorDepth : PIT_FLOOR_DEPTH;
+    if (insetDist >= run) return floor;
+    return (insetDist / run) * floor;
+  }
+ 
+  // ---- new terrain helpers: race track, rolling hills & gullies ----
+
+  // "Chebyshev distance" — on a square map this is a better stand-in for
+  // "how far from the centre" than normal circular distance, because it
+  // turns a circle into a square that matches the shape of our world.
+  function chebDist(x, z) {
+    return Math.max(Math.abs(x), Math.abs(z));
+  }
+
+  // smoothly blends from 0 to 1 as x goes from a to b — used so new
+  // features fade in/out gently instead of having a sharp, jarring edge.
+  function smoothstep(a, b, x) {
+    const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  function isOnTrack(x, z) {
+    const d = chebDist(x, z);
+    return d >= TRACK_INNER - 3 && d <= TRACK_OUTER + 3;
+  }
+
+  function inAnyLake(x, z) {
+    return lakes.some(lk => x > lk.x1 - 3 && x < lk.x2 + 3 && z > lk.z1 - 3 && z < lk.z2 + 3);
+  }
+
+  // How strong the hills should be at a given distance from the centre:
+  // 0 inside the core (so the original ramps/pits area stays flat) and
+  // 0 right next to the track (so the road itself stays flat), rising to
+  // full strength out in the wild ring beyond the track.
+  function hillMask(cheb) {
+    if (cheb <= CORE_HALF) return 0;
+    if (cheb < TRACK_INNER) {
+      const rampUp = smoothstep(CORE_HALF, CORE_HALF + 40, cheb);
+      const rampDown = 1 - smoothstep(TRACK_INNER - 25, TRACK_INNER, cheb);
+      return Math.min(rampUp, rampDown);
+    }
+    if (cheb <= TRACK_OUTER) return 0; // on the track itself
+    return smoothstep(TRACK_OUTER, TRACK_OUTER + 28, cheb);
+  }
+
+  // gentle rolling hills and gullies, built from a few overlapping waves.
+  // The waves are slow (long, lazy bumps) so no slope ever gets too steep
+  // for the car to drive over smoothly.
+  function hillHeightAt(x, z) {
+    return 5.5 * Math.sin(x * 0.012) * Math.cos(z * 0.014)
+         + 2.6 * Math.sin(x * 0.035 + 1.7) * Math.sin(z * 0.03 - 0.4)
+         + 0.8 * Math.sin(x * 0.07 - 0.6) * Math.cos(z * 0.08 + 1.1);
+  }
+
+  // height of the ground from pits, lakes, the track and the hills —
+  // everything EXCEPT ramps, which getGroundHeight() below adds on top.
+  function naturalHeightAt(x, z) {
+    for (const p of pits) {
+      const h = pitHeightAt(p, x, z);
+      if (h !== null) return h;
+    }
+    for (const lk of lakes) {
+      const h = pitHeightAt(lk, x, z);
+      if (h !== null) return h;
+    }
+    if (isOnTrack(x, z)) return 0;
+    const mask = hillMask(chebDist(x, z));
+    if (mask > 0) return hillHeightAt(x, z) * mask;
+    return 0;
+  }
+
+  function getGroundHeight(x, z) {
+    for (const r of ramps) {
+      const h = rampHeightAt(r, x, z);
+      if (h !== null) return h;
+    }
+    return naturalHeightAt(x, z);
+  }
+
+  // ---- a small seeded "dice roller" so the whole world (every rock, tree,
+  // crate...) lays out exactly the same way every time the page loads,
+  // instead of shuffling randomly each run. Same idea as Math.random(), but
+  // it always produces the same sequence of numbers for a given seed.
+  function makeSeededRandom(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rand = makeSeededRandom(20260621); // any fixed number works — this just locks the layout in place
+
+  // ---- margin-aware "is this spot too close to a ramp/pit/lake?" checks.
+  // Used when scattering rocks, trees, crates etc. so nothing ever spawns
+  // ON a ramp, IN a pit, or with its edge awkwardly poking into one —
+  // margin is extra breathing room added around the real edge.
+  function nearRamp(x, z, margin) {
+    return ramps.some((r) => {
+      const fx = Math.sin(r.angle), fz = Math.cos(r.angle);
+      const px = Math.cos(r.angle), pz = -Math.sin(r.angle);
+      const dx = x - r.cx, dz = z - r.cz;
+      const lx = dx * fx + dz * fz, lz = dx * px + dz * pz;
+      return Math.abs(lx) <= r.length / 2 + margin && Math.abs(lz) <= r.width / 2 + margin;
+    });
+  }
+  function nearPit(x, z, margin) {
+    return pits.some((p) => x > p.x1 - margin && x < p.x2 + margin && z > p.z1 - margin && z < p.z2 + margin);
+  }
+  function nearLake(x, z, margin) {
+    return lakes.some((lk) => x > lk.x1 - margin && x < lk.x2 + margin && z > lk.z1 - margin && z < lk.z2 + margin);
+  }
+ 
+  /* ============================================================
+     THREE.JS SETUP
+     ============================================================ */
+ 
+  const canvas = document.getElementById('game');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+ 
+  const scene = new THREE.Scene();
+  const skyColor = 0x9fd8e8;
+  scene.background = new THREE.Color(skyColor);
+  scene.fog = new THREE.Fog(skyColor, 160, 760);
+ 
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 1800);
+ 
+  function resize() {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+ 
+  // Lighting
+  scene.add(new THREE.HemisphereLight(0xbfe3ff, 0x3a4a2f, 0.65));
+  const sun = new THREE.DirectionalLight(0xfff3d6, 1.1);
+  sun.position.set(120, 180, 80);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -180;
+  sun.shadow.camera.right = 180;
+  sun.shadow.camera.top = 180;
+  sun.shadow.camera.bottom = -180;
+  sun.shadow.camera.far = 400;
+  scene.add(sun);
+ 
+  /* ---------- ground texture (a faint grid, tiled across the whole map) ---------- */
+
+  function buildGroundTexture() {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff'; // white so vertex colours below do the actual colouring
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.strokeStyle = 'rgba(0,0,0,0.07)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(128, 0);
+    ctx.moveTo(0, 0); ctx.lineTo(0, 128);
+    ctx.stroke();
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    const cell = 4; // world units per grid cell
+    tex.repeat.set((MAP_HALF * 2) / cell, (MAP_HALF * 2) / cell);
+    return tex;
+  }
+
+  // ---- colour palette for the terrain (procedural, no image textures needed) ----
+  const COLOR = {
+    grass:     new THREE.Color(0x4d8c42),  // normal flat grass
+    gully:     new THREE.Color(0x336630),  // low dips between hills, slightly darker/damper
+    peak:      new THREE.Color(0x8c9e4d),  // hill tops, sun-bleached and drier
+    dirtEdge:  new THREE.Color(0x7a5a37),  // pit rim
+    dirtFloor: new THREE.Color(0x4a3320),  // pit floor
+    lakeEdge:  new THREE.Color(0x8c7a4d),  // sandy lake shore
+    lakeFloor: new THREE.Color(0x1a384f),  // deep lake bed
+    track:     new THREE.Color(0x45464a),  // asphalt
+    trackEdge: new THREE.Color(0x6a6c70),  // lighter shoulder stripe near the road's edges
+  };
+  function lerp3(a, b, t) { return a.clone().lerp(b, THREE.MathUtils.clamp(t, 0, 1)); }
+
+  // Mirrors naturalHeightAt's logic but also returns a vertex colour, so the
+  // single big terrain mesh below gets both shape AND colour in one pass.
+  function sampleNaturalTerrain(x, z) {
+    for (const p of pits) {
+      const h = pitHeightAt(p, x, z);
+      if (h !== null) {
+        const floor = p.floorDepth !== undefined ? p.floorDepth : PIT_FLOOR_DEPTH;
+        const t = THREE.MathUtils.clamp(h / floor, 0, 1);
+        return { y: h, color: lerp3(COLOR.dirtEdge, COLOR.dirtFloor, t) };
+      }
+    }
+    for (const lk of lakes) {
+      const h = pitHeightAt(lk, x, z);
+      if (h !== null) {
+        const floor = lk.floorDepth !== undefined ? lk.floorDepth : PIT_FLOOR_DEPTH;
+        const t = THREE.MathUtils.clamp(h / floor, 0, 1);
+        return { y: h, color: lerp3(COLOR.lakeEdge, COLOR.lakeFloor, t) };
+      }
+    }
+    const cheb = chebDist(x, z);
+    if (isOnTrack(x, z)) {
+      const edgeDist = Math.min(cheb - TRACK_INNER, TRACK_OUTER - cheb);
+      const col = edgeDist < 2.5 ? COLOR.trackEdge : COLOR.track;
+      return { y: 0, color: col };
+    }
+    const mask = hillMask(cheb);
+    if (mask > 0) {
+      const h = hillHeightAt(x, z) * mask;
+      // colour leans toward "peak" on high ground, "gully" in low dips, and
+      // fades back to plain grass as the hill mask fades back toward 0.
+      const shade = h > 0 ? lerp3(COLOR.grass, COLOR.peak, h / 6) : lerp3(COLOR.grass, COLOR.gully, -h / 4);
+      return { y: h, color: lerp3(COLOR.grass, shade, mask) };
+    }
+    return { y: 0, color: COLOR.grass };
+  }
+
+  // ---- one big terrain mesh for the whole map: pits, lakes, track, hills ----
+  function buildTerrain() {
+    const size = MAP_HALF * 2;
+    const cell = 4; // world units per grid cell — small enough for smooth slopes, big enough to stay fast
+    const segs = Math.round(size / cell);
+    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const wx = pos.getX(i), wz = pos.getZ(i);
+      const { y, color } = sampleNaturalTerrain(wx, wz);
+      pos.setY(i, y);
+      colors[i * 3] = color.r;
+      colors[i * 3 + 1] = color.g;
+      colors[i * 3 + 2] = color.b;
+    }
+    pos.needsUpdate = true;
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      map: buildGroundTexture(),
+      vertexColors: true,
+      roughness: 0.95,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+  scene.add(buildTerrain());
+
+  /* ---------- lake water (a translucent, gently bobbing surface plane) ---------- */
+
+  function buildLakeWater(lk) {
+    const w = lk.x2 - lk.x1 - 2, d = lk.z2 - lk.z1 - 2; // inset slightly from the sandy shore
+    const geo = new THREE.PlaneGeometry(w, d, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+    const floor = lk.floorDepth !== undefined ? lk.floorDepth : PIT_FLOOR_DEPTH;
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x2f7fb0,
+      transparent: true,
+      opacity: 0.78,
+      roughness: 0.2,
+      metalness: 0.05,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    const cx = (lk.x1 + lk.x2) / 2, cz = (lk.z1 + lk.z2) / 2;
+    const baseY = floor * 0.35; // sits partway down into the bowl, like a real water level
+    mesh.position.set(cx, baseY, cz);
+    mesh.userData.baseY = baseY;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+  const waterMeshes = lakes.map(buildLakeWater);
+  waterMeshes.forEach(m => scene.add(m));
+ 
+  /* ---------- perimeter barrier (visual wall + matching hard collision in updateCar) ---------- */
+ 
+  function buildBarrier() {
+    const group = new THREE.Group();
+    const h = 3.2, thick = 1.6;
+    const stripeTex = (() => {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#d8d8d8'; ctx.fillRect(0, 0, 64, 64);
+      ctx.fillStyle = '#c23b3b';
+      for (let i = -64; i < 64; i += 22) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(i, 64); ctx.lineTo(i + 12, 64); ctx.lineTo(i + 12 + 64, 0); ctx.lineTo(i + 64, 0);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      return tex;
+    })();
+ 
+    const sideLen = MAP_HALF * 2 + thick;
+    function wallSegment(length) {
+      const tex = stripeTex.clone();
+      tex.needsUpdate = true;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.repeat.set(length / 8, 1);
+      const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 });
+      const geo = new THREE.BoxGeometry(length, h, thick);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      return mesh;
+    }
+ 
+    const north = wallSegment(sideLen);
+    north.position.set(0, h / 2, -MAP_HALF - thick / 2);
+    const south = wallSegment(sideLen);
+    south.position.set(0, h / 2, MAP_HALF + thick / 2);
+    const east = wallSegment(sideLen);
+    east.rotation.y = Math.PI / 2;
+    east.position.set(MAP_HALF + thick / 2, h / 2, 0);
+    const west = wallSegment(sideLen);
+    west.rotation.y = Math.PI / 2;
+    west.position.set(-MAP_HALF - thick / 2, h / 2, 0);
+ 
+    group.add(north, south, east, west);
+    return group;
+  }
+  scene.add(buildBarrier());
+ 
+  const BARRIER_LIMIT = MAP_HALF - 2.5; // keep the car's body inside the wall
+ 
+  /* ---------- ramps (wedge meshes, matching the physics exactly) ---------- */
+ 
+  function buildRampMesh(r) {
+    const fx = Math.sin(r.angle), fz = Math.cos(r.angle);
+    const px = Math.cos(r.angle), pz = -Math.sin(r.angle);
+    const L2 = r.length / 2, W2 = r.width / 2;
+ 
+    const lowL  = [r.cx - fx*L2 - px*W2, 0,        r.cz - fz*L2 - pz*W2];
+    const lowR  = [r.cx - fx*L2 + px*W2, 0,        r.cz - fz*L2 + pz*W2];
+    const highL = [r.cx + fx*L2 - px*W2, r.height, r.cz + fz*L2 - pz*W2];
+    const highR = [r.cx + fx*L2 + px*W2, r.height, r.cz + fz*L2 + pz*W2];
+    const highLbase = [highL[0], 0, highL[2]];
+    const highRbase = [highR[0], 0, highR[2]];
+ 
+    const top = 1.0, side = 0.78; // shade multipliers for a bit of depth without textures
+    const verts = [];
+    const colors = [];
+    const baseCol = new THREE.Color(r.color);
+ 
+    function tri(a, b, c, shade) {
+      verts.push(...a, ...b, ...c);
+      const col = baseCol.clone().multiplyScalar(shade);
+      for (let i = 0; i < 3; i++) colors.push(col.r, col.g, col.b);
+    }
+ 
+    // top surface
+    tri(lowL, lowR, highR, top);
+    tri(lowL, highR, highL, top);
+    // left side wall (triangle)
+    tri(lowL, highL, highLbase, side);
+    // right side wall (triangle)
+    tri(lowR, highRbase, highR, side);
+    // back wall (vertical rectangle at the high end)
+    tri(highLbase, highRbase, highR, side * 0.85);
+    tri(highLbase, highR, highL, side * 0.85);
+ 
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+ 
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+  ramps.forEach(r => scene.add(buildRampMesh(r)));
+ 
+  /* ---------- ramp flags (so ramps are easy to spot from a distance) ---------- */
+ 
+  function addRampFlags() {
+    const poleGeo = new THREE.CylinderGeometry(0.08, 0.08, 4.2, 6);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0xdddddd, roughness: 0.6 });
+    const flagGeo = new THREE.PlaneGeometry(1.4, 0.85);
+ 
+    ramps.forEach(r => {
+      const fx = Math.sin(r.angle), fz = Math.cos(r.angle);
+      const px = Math.cos(r.angle), pz = -Math.sin(r.angle);
+      const L2 = r.length / 2, W2 = r.width / 2;
+      [-1, 1].forEach(side => {
+        const x = r.cx - fx * (L2 + 1.5) + px * (W2 + 1) * side;
+        const z = r.cz - fz * (L2 + 1.5) + pz * (W2 + 1) * side;
+        const pole = new THREE.Mesh(poleGeo, poleMat);
+        pole.position.set(x, 2.1, z);
+        pole.castShadow = true;
+        scene.add(pole);
+ 
+        const flagMat = new THREE.MeshStandardMaterial({
+          color: r.color, side: THREE.DoubleSide, roughness: 0.55,
+        });
+        const flag = new THREE.Mesh(flagGeo, flagMat);
+        flag.position.set(x + 0.72, 3.6, z);
+        flag.rotation.y = Math.PI / 2;
+        scene.add(flag);
+      });
+    });
+  }
+  addRampFlags();
+ 
+  /* ---------- warning cones around every canyon edge ---------- */
+ 
+  function addPitMarkers() {
+    const coneGeo = new THREE.ConeGeometry(0.32, 0.7, 8);
+    const coneMat = new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.7 });
+    const stripeGeo = new THREE.TorusGeometry(0.2, 0.04, 6, 12);
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+ 
+    function placeCone(x, z) {
+      const cone = new THREE.Mesh(coneGeo, coneMat);
+      cone.position.set(x, 0.35, z);
+      cone.castShadow = true;
+      scene.add(cone);
+      const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+      stripe.position.set(x, 0.4, z);
+      stripe.rotation.x = Math.PI / 2;
+      scene.add(stripe);
+    }
+ 
+    pits.forEach(p => {
+      const corners = [[p.x1, p.z1], [p.x2, p.z1], [p.x1, p.z2], [p.x2, p.z2]];
+      const cx = (p.x1 + p.x2) / 2, cz = (p.z1 + p.z2) / 2;
+      corners.forEach(([x, z]) => {
+        // nudge each corner cone outward, away from the pit, onto solid ground
+        const ox = x + Math.sign(x - cx) * 1.6;
+        const oz = z + Math.sign(z - cz) * 1.6;
+        if (getGroundHeight(ox, oz) === 0) placeCone(ox, oz);
+      });
+    });
+  }
+  addPitMarkers();
+
+  /* ---------- race track markers (poles + flags spaced around the loop) ---------- */
+
+  function addTrackMarkers() {
+    const poleGeo = new THREE.CylinderGeometry(0.08, 0.08, 2.2, 6);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x303030, roughness: 0.8 });
+    const flagGeo = new THREE.BoxGeometry(0.7, 0.5, 0.04);
+    const flagMatA = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+    const flagMatB = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.7 });
+
+    // walks a point around the square track ring at angle theta (radians),
+    // matching the same "biggest of |x| or |z|" shape the track itself uses.
+    const trackMid = (TRACK_INNER + TRACK_OUTER) / 2;
+    function pointOnSquare(theta, radius) {
+      const c = Math.cos(theta), s = Math.sin(theta);
+      const scale = radius / Math.max(Math.abs(c), Math.abs(s));
+      return { x: s * scale, z: c * scale };
+    }
+
+    const MARKER_COUNT = 8;
+    for (let i = 0; i < MARKER_COUNT; i++) {
+      const theta = (i / MARKER_COUNT) * Math.PI * 2;
+      const { x, z } = pointOnSquare(theta, trackMid);
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.set(x, 1.1, z);
+      pole.castShadow = true;
+      scene.add(pole);
+
+      const flag = new THREE.Mesh(flagGeo, i % 2 === 0 ? flagMatA : flagMatB);
+      flag.position.set(x + 0.35, 2.0, z);
+      flag.castShadow = true;
+      scene.add(flag);
+    }
+  }
+  addTrackMarkers();
+
+  /* ---------- track barrier (low wall around both edges of the loop, with
+     4 gaps — one per side of the square — wide enough to drive through,
+     and the corners curved instead of a hard 90°) ---------- */
+
+  // Builds the curved part of one corner as a handful of short straight
+  // segments approximating a quarter-circle, calling addSeg(x1,z1,x2,z2)
+  // for each one — shared by the barrier walls and the white track line so
+  // they both curve the exact same way.
+  function addRoundedCornerSegments(addSeg, cornerRadius, segCount) {
+    [-1, 1].forEach((sx) => {
+      [-1, 1].forEach((sz) => {
+        const cx = sx * TRACK_CORNER_OFFSET, cz = sz * TRACK_CORNER_OFFSET;
+        let prevX = cx + sx * cornerRadius, prevZ = cz; // matches where the straight side wall stops
+        for (let i = 1; i <= segCount; i++) {
+          const theta = (i / segCount) * (Math.PI / 2);
+          const px = cx + sx * cornerRadius * Math.cos(theta);
+          const pz = cz + sz * cornerRadius * Math.sin(theta);
+          addSeg(prevX, prevZ, px, pz);
+          prevX = px; prevZ = pz;
+        }
+      });
+    });
+  }
+
+  function buildTrackBarrierRing(ringDist, cornerRadius) {
+    const group = new THREE.Group();
+    const matWhite = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.6 });
+    const matRed = new THREE.MeshStandardMaterial({ color: 0xc23b3b, roughness: 0.6 });
+    let stripeIndex = 0;
+
+    function addSeg(x1, z1, x2, z2) {
+      const dx = x2 - x1, dz = z2 - z1;
+      const len = Math.hypot(dx, dz);
+      const geo = new THREE.BoxGeometry(len, TRACK_BARRIER_H, TRACK_BARRIER_THICK);
+      const mesh = new THREE.Mesh(geo, stripeIndex % 2 === 0 ? matWhite : matRed);
+      stripeIndex++;
+      mesh.position.set((x1 + x2) / 2, TRACK_BARRIER_H / 2, (z1 + z2) / 2);
+      mesh.rotation.y = Math.atan2(-dz, dx);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+
+    const straightEnd = TRACK_CORNER_OFFSET; // where the straight wall gives way to the rounded corner
+    // 4 straight sides, each split into 2 segments around its centre gate
+    addSeg(TRACK_GATE_HALF, -ringDist, straightEnd, -ringDist);
+    addSeg(-TRACK_GATE_HALF, -ringDist, -straightEnd, -ringDist);
+    addSeg(TRACK_GATE_HALF, ringDist, straightEnd, ringDist);
+    addSeg(-TRACK_GATE_HALF, ringDist, -straightEnd, ringDist);
+    addSeg(ringDist, TRACK_GATE_HALF, ringDist, straightEnd);
+    addSeg(ringDist, -TRACK_GATE_HALF, ringDist, -straightEnd);
+    addSeg(-ringDist, TRACK_GATE_HALF, -ringDist, straightEnd);
+    addSeg(-ringDist, -TRACK_GATE_HALF, -ringDist, -straightEnd);
+
+    addRoundedCornerSegments(addSeg, cornerRadius, 6);
+
+    return group;
+  }
+  scene.add(buildTrackBarrierRing(TRACK_INNER, TRACK_CORNER_RADIUS));
+  scene.add(buildTrackBarrierRing(TRACK_OUTER, TRACK_OUTER - TRACK_CORNER_OFFSET));
+
+  /* ---------- white track lines + a checkered start/finish line ---------- */
+
+  function buildTrackLines() {
+    const group = new THREE.Group();
+    const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const lineDist = (TRACK_INNER + TRACK_OUTER) / 2; // dead centre of the track's width
+    const lineW = 0.5, lineH = 0.05;
+
+    function addSeg(x1, z1, x2, z2) {
+      const dx = x2 - x1, dz = z2 - z1;
+      const len = Math.hypot(dx, dz);
+      const geo = new THREE.BoxGeometry(len, lineH, lineW);
+      const mesh = new THREE.Mesh(geo, lineMat);
+      mesh.position.set((x1 + x2) / 2, lineH / 2 + 0.01, (z1 + z2) / 2); // just above the ground, avoids z-fighting
+      mesh.rotation.y = Math.atan2(-dz, dx);
+      group.add(mesh);
+    }
+
+    const straightEnd = TRACK_CORNER_OFFSET;
+    addSeg(-straightEnd, -lineDist, straightEnd, -lineDist); // north — one continuous segment, a painted line doesn't need a gap for the gates
+    addSeg(-straightEnd, lineDist, straightEnd, lineDist);   // south
+    addSeg(-lineDist, -straightEnd, -lineDist, straightEnd); // west
+    addSeg(lineDist, -straightEnd, lineDist, straightEnd);   // east
+
+    addRoundedCornerSegments(addSeg, lineDist - TRACK_CORNER_OFFSET, 6);
+
+    return group;
+  }
+  scene.add(buildTrackLines());
+
+  function buildStartFinishLine() {
+    // a small black/white checker pattern, generated on the fly, used as
+    // the texture for a strip laid across the track at the south gate
+    const c = document.createElement('canvas');
+    c.width = 32; c.height = 208;
+    const ctx = c.getContext('2d');
+    const cell = 16;
+    for (let yy = 0; yy < c.height / cell; yy++) {
+      for (let xx = 0; xx < c.width / cell; xx++) {
+        ctx.fillStyle = (xx + yy) % 2 === 0 ? '#ffffff' : '#161616';
+        ctx.fillRect(xx * cell, yy * cell, cell, cell);
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    const trackWidth = TRACK_OUTER - TRACK_INNER;
+    const geo = new THREE.PlaneGeometry(5, trackWidth); // narrow across the direction of travel, full track width radially
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(0, 0.04, (TRACK_INNER + TRACK_OUTER) / 2); // straddles the south gate
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+  scene.add(buildStartFinishLine());
+
+  /* ---------- chicane walls — short barriers jutting into the track lane,
+     forcing a weave instead of a flat-out straight line (see the
+     `chicanes` data array up top, and chicaneBlocked() for the physics) ---------- */
+
+  function addTrackChicanes() {
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffd34d, roughness: 0.7 });
+    chicanes.forEach((c) => {
+      const geo = new THREE.BoxGeometry(c.length, TRACK_BARRIER_H, c.thick);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(c.cx, TRACK_BARRIER_H / 2, c.cz);
+      mesh.rotation.y = c.angle - Math.PI / 2; // box length is local X; this lines it up with the (sin,cos) angle convention
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    });
+  }
+  addTrackChicanes();
+
+  /* ---------- grandstands — simple tiered seating with a crowd, dotted
+     around the outside of the track. Built for speed, not detail: every
+     "person" is just one small coloured block, drawn all at once with a
+     single InstancedMesh so a whole crowd costs almost nothing extra. ---------- */
+
+  function buildStand(x, z, facingAngle) {
+    const group = new THREE.Group();
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x8a8d90, roughness: 0.9 });
+    const tierCount = 3, tierDepth = 2.2, tierRise = 1.1, standWidth = 22;
+
+    // a simple stepped block — each tier a bit higher and a bit further back
+    for (let i = 0; i < tierCount; i++) {
+      const tier = new THREE.Mesh(new THREE.BoxGeometry(standWidth, tierRise, tierDepth), concreteMat);
+      tier.position.set(0, tierRise / 2 + i * tierRise, -i * tierDepth);
+      tier.castShadow = true;
+      tier.receiveShadow = true;
+      group.add(tier);
+    }
+
+    // the crowd: one InstancedMesh, lots of little people, random shirt colours
+    const peopleGeo = new THREE.BoxGeometry(0.4, 0.7, 0.3);
+    const peopleMat = new THREE.MeshStandardMaterial({ roughness: 0.8 });
+    const perRow = 16;
+    const totalPeople = perRow * tierCount;
+    const peopleMesh = new THREE.InstancedMesh(peopleGeo, peopleMat, totalPeople);
+    const dummy = new THREE.Object3D();
+    const shirt = new THREE.Color();
+    const palette = [0xd23c3c, 0x3c7fd2, 0xd2c23c, 0x3cd27a, 0xd2873c, 0x9c3cd2, 0xffffff, 0x222222];
+    let p = 0;
+    for (let t = 0; t < tierCount; t++) {
+      for (let i = 0; i < perRow; i++) {
+        const px = (i / (perRow - 1) - 0.5) * (standWidth - 1.5) + (rand() - 0.5) * 0.4;
+        const py = tierRise * (t + 1) + 0.35;
+        const pz = -t * tierDepth + (rand() - 0.5) * 0.5;
+        dummy.position.set(px, py, pz);
+        dummy.rotation.y = rand() * Math.PI * 2;
+        dummy.updateMatrix();
+        peopleMesh.setMatrixAt(p, dummy.matrix);
+        shirt.setHex(palette[Math.floor(rand() * palette.length)]);
+        peopleMesh.setColorAt(p, shirt);
+        p++;
+      }
+    }
+    peopleMesh.castShadow = true;
+    group.add(peopleMesh);
+
+    group.position.set(x, getGroundHeight(x, z), z);
+    group.rotation.y = facingAngle;
+    return group;
+  }
+
+  function addGrandstands() {
+    const d = TRACK_OUTER + 16; // just outside the outer barrier, with room for a walkway
+    scene.add(buildStand(120, -d, 0));            // north side, facing the track
+    scene.add(buildStand(-120, d, Math.PI));       // south side
+    scene.add(buildStand(d, 120, -Math.PI / 2));   // east side
+    scene.add(buildStand(-d, -120, Math.PI / 2));  // west side
+  }
+  addGrandstands();
+
+  /* ---------- obstacles (collision data the car reacts to) ----------
+     Every tree, rock, crate, etc. below also gets registered here so the
+     car's physics knows about it. "heavy" obstacles (trees, rocks, ...)
+     never move — hit one hard and the car stops dead or bounces off.
+     "light" ones (crates, barrels, ...) get knocked out of the way
+     instead, sliding off with their own simple little physics. */
+  const obstacles = [];
+ 
+  /* ---------- scattered decoration: rocks, trees, cones, crates, barrels ---------- */
+ 
+  function addDecorations() {
+    // ---- shared geometry/materials, reused across every instance of a type ----
+    const rockGeo = new THREE.IcosahedronGeometry(1, 0);
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x8a8a86, roughness: 1, flatShading: true });
+    const boulderMat = new THREE.MeshStandardMaterial({ color: 0x6f6f6c, roughness: 1, flatShading: true });
+    const trunkGeo = new THREE.CylinderGeometry(0.3, 0.4, 2.2, 6);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 1 });
+    const leafGeo = new THREE.ConeGeometry(2.0, 4.2, 7);
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x2f7a3f, roughness: 0.9, flatShading: true });
+    const stumpGeo = new THREE.CylinderGeometry(0.55, 0.62, 0.8, 10);
+    const stumpTopGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.06, 10);
+    const stumpMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 1 });
+    const stumpTopMat = new THREE.MeshStandardMaterial({ color: 0xc9a06a, roughness: 0.9 });
+    const crateGeo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
+    const crateMat = new THREE.MeshStandardMaterial({ color: 0xa9763f, roughness: 0.9 });
+    const barrelGeo = new THREE.CylinderGeometry(0.5, 0.5, 1.1, 12);
+    const barrelMatA = new THREE.MeshStandardMaterial({ color: 0xc23b3b, roughness: 0.6, metalness: 0.2 });
+    const barrelMatB = new THREE.MeshStandardMaterial({ color: 0xd6b332, roughness: 0.6, metalness: 0.2 });
+    const coneGeo = new THREE.ConeGeometry(0.32, 0.7, 8);
+    const coneMat = new THREE.MeshStandardMaterial({ color: 0xff7a2e, roughness: 0.7 });
+    const baleGeo = new THREE.CylinderGeometry(0.6, 0.6, 1.3, 12);
+    const baleMat = new THREE.MeshStandardMaterial({ color: 0xcda030, roughness: 1 });
+    const baleBandMat = new THREE.MeshStandardMaterial({ color: 0x5a4326, roughness: 0.8 });
+
+    // a beach ball is just a sphere with its vertices coloured in stripes by
+    // the angle around its middle — no image texture needed.
+    const ballGeo = new THREE.SphereGeometry(0.45, 16, 12);
+    (function paintBeachBall() {
+      const stripeColors = [0xe6e6e6, 0xe0383b, 0xe6e6e6, 0x3478c4, 0xe6e6e6, 0xe2a92e];
+      const pos = ballGeo.attributes.position;
+      const colors = new Float32Array(pos.count * 3);
+      const c = new THREE.Color();
+      for (let i = 0; i < pos.count; i++) {
+        const angle = Math.atan2(pos.getZ(i), pos.getX(i)) + Math.PI;
+        const wedge = Math.floor((angle / (Math.PI * 2)) * stripeColors.length) % stripeColors.length;
+        c.set(stripeColors[wedge]);
+        colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+      }
+      ballGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    })();
+    const ballMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45 });
+
+    // ---- one builder function per obstacle type — each returns the 3D
+    // object (already positioned at x,z) plus the collision circle radius
+    // that matches its visual size ----
+    function buildRock(x, z) {
+      const s = 0.6 + rand() * 1.4;
+      const rock = new THREE.Mesh(rockGeo, rockMat);
+      rock.scale.set(s, s * 0.7, s);
+      rock.position.set(x, s * 0.35, z);
+      rock.rotation.y = rand() * Math.PI;
+      rock.castShadow = true; rock.receiveShadow = true;
+      return { object3D: rock, radius: s };
+    }
+    function buildBoulder(x, z) {
+      const group = new THREE.Group();
+      const sMain = 1.0 + rand() * 0.9;
+      const main = new THREE.Mesh(rockGeo, boulderMat);
+      main.scale.set(sMain, sMain * 0.85, sMain);
+      main.position.y = sMain * 0.4;
+      main.rotation.y = rand() * Math.PI;
+      main.castShadow = true; main.receiveShadow = true;
+      group.add(main);
+      const sSide = sMain * (0.45 + rand() * 0.25);
+      const side = new THREE.Mesh(rockGeo, boulderMat);
+      side.scale.set(sSide, sSide * 0.8, sSide);
+      side.position.set(sMain * 0.55, sSide * 0.35, sMain * 0.2);
+      side.rotation.y = rand() * Math.PI;
+      side.castShadow = true; side.receiveShadow = true;
+      group.add(side);
+      group.position.set(x, 0, z);
+      return { object3D: group, radius: sMain * 1.05 };
+    }
+    function buildTreeDecor(x, z) {
+      const tree = new THREE.Group();
+      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+      trunk.position.y = 1.1; trunk.castShadow = true;
+      const leaf = new THREE.Mesh(leafGeo, leafMat);
+      leaf.position.y = 3.4; leaf.castShadow = true;
+      tree.add(trunk, leaf);
+      const s = 0.8 + rand() * 0.8;
+      tree.scale.setScalar(s);
+      tree.position.set(x, 0, z);
+      return { object3D: tree, radius: 0.5 * s };
+    }
+    function buildStump(x, z) {
+      const group = new THREE.Group();
+      const body = new THREE.Mesh(stumpGeo, stumpMat);
+      body.position.y = 0.4; body.castShadow = true; body.receiveShadow = true;
+      group.add(body);
+      const top = new THREE.Mesh(stumpTopGeo, stumpTopMat);
+      top.position.y = 0.83;
+      group.add(top);
+      group.position.set(x, 0, z);
+      return { object3D: group, radius: 0.62 };
+    }
+    function buildCrateCluster(x, z) {
+      const group = new THREE.Group();
+      const count = 1 + Math.floor(rand() * 3);
+      for (let i = 0; i < count; i++) {
+        const crate = new THREE.Mesh(crateGeo, crateMat);
+        crate.position.set((rand() - 0.5) * 1.4, 0.55 + (i * 1.05), (rand() - 0.5) * 1.4);
+        crate.rotation.y = rand() * Math.PI;
+        crate.castShadow = true; crate.receiveShadow = true;
+        group.add(crate);
+      }
+      group.position.set(x, 0, z);
+      return { object3D: group, radius: 0.9 };
+    }
+    function buildBarrel(x, z) {
+      const barrel = new THREE.Mesh(barrelGeo, rand() < 0.5 ? barrelMatA : barrelMatB);
+      barrel.position.set(x, 0.55, z);
+      barrel.rotation.y = rand() * Math.PI;
+      barrel.castShadow = true; barrel.receiveShadow = true;
+      return { object3D: barrel, radius: 0.5 };
+    }
+    function buildCone(x, z) {
+      const cone = new THREE.Mesh(coneGeo, coneMat);
+      cone.position.set(x, 0.35, z);
+      cone.castShadow = true;
+      return { object3D: cone, radius: 0.35 };
+    }
+    function buildBeachBall(x, z) {
+      const ball = new THREE.Mesh(ballGeo, ballMat);
+      ball.position.set(x, 0.45, z);
+      ball.rotation.y = rand() * Math.PI;
+      ball.castShadow = true;
+      return { object3D: ball, radius: 0.45 };
+    }
+    function buildHayBale(x, z) {
+      const group = new THREE.Group();
+      const bale = new THREE.Mesh(baleGeo, baleMat);
+      bale.rotation.x = Math.PI / 2; // lay the cylinder on its side
+      bale.castShadow = true; bale.receiveShadow = true;
+      group.add(bale);
+      [-0.42, 0.42].forEach(o => {
+        const band = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.04, 6, 14), baleBandMat);
+        band.position.z = o;
+        group.add(band);
+      });
+      group.rotation.y = rand() * Math.PI * 2;
+      group.position.set(x, 0.6, z);
+      return { object3D: group, radius: 0.7 };
+    }
+
+    // weighted list of every obstacle type — "heavy" ones never move when
+    // hit, "light" ones get knocked aside. Weights add up to 1. "rolls"
+    // marks round things (barrels, balls, bales) that should tumble end
+    // over end as they slide — boxy things (crates, cones) just skid.
+    const types = [
+      { weight: 0.14, heavy: true,  build: buildRock },
+      { weight: 0.08, heavy: true,  build: buildBoulder },
+      { weight: 0.16, heavy: true,  build: buildTreeDecor },
+      { weight: 0.08, heavy: true,  build: buildStump },
+      { weight: 0.12, heavy: false, build: buildCrateCluster, rolls: false },
+      { weight: 0.12, heavy: false, build: buildBarrel,       rolls: true, rollRadius: 0.5 },
+      { weight: 0.08, heavy: false, build: buildCone,         rolls: false },
+      { weight: 0.10, heavy: false, build: buildBeachBall,    rolls: true, rollRadius: 0.45 },
+      { weight: 0.12, heavy: false, build: buildHayBale,      rolls: true, rollRadius: 0.6 },
+    ];
+
+    const PLACEMENT_MARGIN = 2.5; // keep every obstacle at least this far from a ramp/pit edge
+
+    const totalToPlace = Math.round(36 * (CORE_HALF / 150) * (CORE_HALF / 150)); // scale with core area only
+    let placed = 0, attempts = 0;
+    while (placed < totalToPlace && attempts < totalToPlace * 25) {
+      attempts++;
+      const x = (rand() * 2 - 1) * (CORE_HALF - 12);
+      const z = (rand() * 2 - 1) * (CORE_HALF - 12);
+      if (nearRamp(x, z, PLACEMENT_MARGIN)) continue;       // keep clear of every ramp, with breathing room
+      if (nearPit(x, z, PLACEMENT_MARGIN)) continue;        // keep clear of every dirt pit, with breathing room
+      if (nearLake(x, z, PLACEMENT_MARGIN)) continue;       // keep clear of the big-ramp lakes too
+      if (Math.abs(x) < 14 && Math.abs(z) < 14) continue;   // keep spawn area clear
+
+      const pick = rand();
+      let cumulative = 0, chosen = types[types.length - 1];
+      for (const t of types) {
+        cumulative += t.weight;
+        if (pick <= cumulative) { chosen = t; break; }
+      }
+
+      const { object3D, radius } = chosen.build(x, z);
+      scene.add(object3D);
+      obstacles.push({
+        x, z, radius, heavy: chosen.heavy,
+        mesh: chosen.heavy ? null : object3D, // only light obstacles need to be moved later
+        vx: 0, vz: 0,
+        rolls: chosen.rolls || false,             // does it tumble like a ball/barrel, or just skid?
+        rollRadius: chosen.rollRadius || radius,
+      });
+      placed++;
+    }
+  }
+  addDecorations();
+
+  /* ---------- forest patches (clusters of trees out in the wild ring) ---------- */
+
+  function addForestPatches() {
+    const trunkGeo = new THREE.CylinderGeometry(0.3, 0.4, 2.2, 6);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 1 });
+    const leafGeo = new THREE.ConeGeometry(2.0, 4.2, 7);
+    const leafMatA = new THREE.MeshStandardMaterial({ color: 0x2f7a3f, roughness: 0.9, flatShading: true });
+    const leafMatB = new THREE.MeshStandardMaterial({ color: 0x357d3a, roughness: 0.9, flatShading: true });
+
+    forestPatches.forEach(patch => {
+      let placed = 0, attempts = 0;
+      while (placed < patch.count && attempts < patch.count * 12) {
+        attempts++;
+        // uniform random point inside a circle (sqrt keeps the spread even,
+        // not bunched up near the centre)
+        const r = Math.sqrt(rand()) * patch.radius;
+        const a = rand() * Math.PI * 2;
+        const x = patch.cx + Math.cos(a) * r;
+        const z = patch.cz + Math.sin(a) * r;
+
+        if (chebDist(x, z) > MAP_HALF - 15) continue; // stay clear of the outer wall
+        if (isOnTrack(x, z)) continue;                // never block the race track
+        if (inAnyLake(x, z)) continue;                // never grow out of a lake
+        if (nearRamp(x, z, 3)) continue;              // never grow on top of (or right next to) a ramp
+        if (nearPit(x, z, 3)) continue;                // never grow inside (or right at the edge of) a pit
+
+        const tree = new THREE.Group();
+        const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+        trunk.position.y = 1.1; trunk.castShadow = true;
+        const leaf = new THREE.Mesh(leafGeo, rand() < 0.5 ? leafMatA : leafMatB);
+        leaf.position.y = 3.4; leaf.castShadow = true;
+        tree.add(trunk, leaf);
+        const s = 0.8 + rand() * 0.9;
+        tree.scale.setScalar(s);
+        tree.position.set(x, naturalHeightAt(x, z), z);
+        scene.add(tree);
+        obstacles.push({ x, z, radius: 0.5 * s, heavy: true, mesh: null, vx: 0, vz: 0 });
+        placed++;
+      }
+    });
+  }
+  addForestPatches();
+ 
+  /* ---------- the car ---------- */
+ 
+  function buildCar() {
+    const car = new THREE.Group();
+
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe3372b, roughness: 0.35, metalness: 0.25 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf5f5f0, roughness: 0.4, metalness: 0.1 });
+    const cabinMat = new THREE.MeshStandardMaterial({ color: 0x1c2530, roughness: 0.25, metalness: 0.3 });
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111315, roughness: 0.9 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0xcfcfcf, roughness: 0.35, metalness: 0.6 });
+    const headlightMat = new THREE.MeshStandardMaterial({ color: 0xfff6c8, emissive: 0xfff6c8, emissiveIntensity: 0.6, roughness: 0.3 });
+    const taillightMat = new THREE.MeshStandardMaterial({ color: 0xb3261a, emissive: 0xb3261a, emissiveIntensity: 0.5, roughness: 0.3 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x1c2530, roughness: 0.4, metalness: 0.2 });
+
+    // lower body — slightly longer and lower than before for a sportier stance
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.5, 4.2), bodyMat);
+    body.position.y = 0.4;
+    body.castShadow = true; body.receiveShadow = true;
+    car.add(body);
+
+    // hood/deck panel between the body and the cabin
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.32, 1.6), bodyMat);
+    hood.position.set(0, 0.76, 1.15);
+    hood.castShadow = true;
+    car.add(hood);
+
+    // racing stripe running front-to-back along the centreline
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.04, 4.15), stripeMat);
+    stripe.position.set(0, 0.96, 0);
+    car.add(stripe);
+
+    // raked cabin/windshield — tilted back slightly for a "fast" silhouette
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.55, 1.7), cabinMat);
+    cabin.position.set(0, 1.05, -0.25);
+    cabin.rotation.x = -0.07;
+    cabin.castShadow = true;
+    car.add(cabin);
+
+    // headlights
+    [-0.65, 0.65].forEach(side => {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.18, 0.08), headlightMat);
+      hl.position.set(side, 0.55, 2.08);
+      car.add(hl);
+    });
+    // taillights
+    [-0.7, 0.7].forEach(side => {
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.2, 0.06), taillightMat);
+      tl.position.set(side, 0.6, -2.08);
+      car.add(tl);
+    });
+    // side mirrors
+    [-1.05, 1.05].forEach(side => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.16, 0.3), trimMat);
+      m.position.set(side, 0.95, 0.55);
+      car.add(m);
+    });
+    // rear spoiler — wing on two struts
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.07, 0.42), trimMat);
+    wing.position.set(0, 1.18, -1.95);
+    wing.castShadow = true;
+    car.add(wing);
+    [-0.7, 0.7].forEach(side => {
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 0.08), trimMat);
+      strut.position.set(side, 0.97, -1.95);
+      car.add(strut);
+    });
+
+    // wheels — each one is its own little group (tire + rim) so the whole
+    // assembly can spin together around its axle as the car drives.
+    const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.36, 14);
+    const rimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.38, 10);
+    const wheelOffsets = [
+      [-0.98, 0.42, 1.3], [0.98, 0.42, 1.3],
+      [-0.98, 0.42, -1.3], [0.98, 0.42, -1.3],
+    ];
+    const wheels = wheelOffsets.map(([x, y, z]) => {
+      const wheelGroup = new THREE.Group();
+      wheelGroup.position.set(x, y, z);
+
+      const tire = new THREE.Mesh(wheelGeo, wheelMat);
+      tire.rotation.z = Math.PI / 2;
+      tire.castShadow = true;
+      wheelGroup.add(tire);
+
+      const rim = new THREE.Mesh(rimGeo, rimMat);
+      rim.rotation.z = Math.PI / 2;
+      wheelGroup.add(rim);
+
+      car.add(wheelGroup);
+      return wheelGroup;
+    });
+    car.userData.wheels = wheels; // updateCar() spins these to match speed
+
+    return car;
+  }
+  const car = buildCar();
+  scene.add(car);
+
+  /* ---------- skid marks (a reusable pool, stamped down while drifting) ----------
+     We don't want to keep creating new meshes forever while the player
+     drifts around, so instead we make a fixed pool of flat dark rectangles
+     up front. Every time we need a new mark, we just grab the next one in
+     line (wrapping back to the start once we run out) and move it to the
+     rear wheel's current spot — like a roll of stickers we keep re-using. */
+  const SKID_MARK_POOL_SIZE = 220;
+  const skidMarkGeo = new THREE.PlaneGeometry(0.3, 0.6);
+  const skidMarkMat = new THREE.MeshBasicMaterial({
+    color: 0x100d0a, transparent: true, opacity: 0.45, depthWrite: false,
+  });
+  const skidMarks = [];
+  for (let i = 0; i < SKID_MARK_POOL_SIZE; i++) {
+    const mark = new THREE.Mesh(skidMarkGeo, skidMarkMat);
+    mark.rotation.x = -Math.PI / 2; // lie flat on the ground
+    mark.visible = false;
+    scene.add(mark);
+    skidMarks.push(mark);
+  }
+  let skidMarkNext = 0;     // index of the next pool slot to (re)use
+  let skidMarkTimer = 0;    // time since we last stamped a mark, so we don't stamp every single frame
+  const SKID_MARK_INTERVAL = 0.05;
+ 
+  /* ============================================================
+     CAR PHYSICS + CONTROLS
+     ============================================================ */
+ 
+  const SPAWN = { x: 0, z: -10, heading: 0 };
+ 
+  const state = {
+    x: SPAWN.x, y: 0, z: SPAWN.z,
+    heading: SPAWN.heading,
+    speed: 0,
+    velY: 0,
+    grounded: true,
+    wasGrounded: true,
+    pitch: 0, // eased nose-up/down tilt to match the slope underneath
+    roll: 0,  // eased side-to-side tilt to match the slope underneath
+    driftAngle: 0, // how far the car's travel direction has slid away from where it's facing
+  };
+ 
+  const MAX_SPEED = 50;
+  const MAX_REVERSE = -19;
+  const ACCEL = 30;
+  const BRAKE_ACCEL = 50;
+  const DRAG = 11;
+  const TURN_RATE = 2.1;
+  const GRAVITY = 24; // a little floatier than true gravity (was 30) for more satisfying ramp jumps
+  const RAMP_LAUNCH_BOOST = 0.62; // how much of a ramp's climbing motion converts into upward launch speed
+  const MAX_STEP_DOWN = 1.4;
+
+  // ---- new: obstacle collisions, ramp walls, and terrain-following tilt ----
+  const CAR_RADIUS = 1.5;        // simplified collision circle around the car
+  const WHEEL_RADIUS = 0.42;     // matches the wheel mesh, used for the rolling animation
+  const RAMP_MAX_CLIMB = 1.6;    // a grounded height-jump bigger than this means "solid wall", not "slope"
+  const HEAVY_HEADON = 0.6;      // how dead-straight a hit on a heavy obstacle has to be to stop the car cold
+  const LIGHT_PUSH_FRICTION = 5; // how quickly a knocked-aside light obstacle slides to a stop
+  const TILT_SAMPLE_DIST = 1.3;  // how far ahead/behind/side-to-side we sample ground height for tilt
+  const TILT_EASE_RATE = 8;      // higher = the car's body snaps to the slope faster
+  const TILT_MAX_ANGLE = 0.9;    // safety clamp (~52°) so a sampling glitch can never flip the car sideways
+
+  // ---- new: handbrake drifting ----
+  const MAX_DRIFT_ANGLE = 0.55;  // ~31°, how far the tail can step out of line during a slide
+  const DRIFT_MIN_SPEED = 8;     // need at least this much speed before the tail will step out
+  const DRIFT_ENTER_RATE = 4;    // how quickly the slide builds once you start drifting
+  const DRIFT_EXIT_RATE = 6;     // how quickly grip comes back once you let off
+ 
+  const keys = {};
+  window.addEventListener('keydown', (e) => {
+    keys[e.key.toLowerCase()] = true;
+    if (e.key.toLowerCase() === 'r') respawn();
+    if (e.key.toLowerCase() === 'm' && masterGain) {
+      masterGain.gain.value = masterGain.gain.value > 0 ? 0 : 0.5;
+    }
+  });
+  window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+ 
+  function isDown(...names) { return names.some(n => keys[n]); }
+ 
+  const msgEl = document.getElementById('msg');
+  function showMessage(text, ms) {
+    msgEl.textContent = text;
+    if (ms) setTimeout(() => { if (msgEl.textContent === text) msgEl.textContent = ''; }, ms);
+  }
+ 
+  function respawn() {
+    state.x = SPAWN.x;
+    state.z = SPAWN.z;
+    state.heading = SPAWN.heading;
+    state.y = getGroundHeight(state.x, state.z);
+    state.speed = 0;
+    state.velY = 0;
+    state.grounded = true;
+    state.wasGrounded = true;
+    state.pitch = 0;
+    state.roll = 0;
+    state.driftAngle = 0;
+    skidMarks.forEach((m) => { m.visible = false; });
+    showMessage("Reset.", 1400);
+  }
+ 
+  // The race track has a low barrier running around both its inner and
+  // outer edge, like a real track wall, with 4 gaps (one per side of the
+  // square) wide enough to drive through, and the 4 corners rounded off
+  // instead of meeting at a hard 90°. This checks whether a point sits
+  // right on top of solid wall material — true means "blocked", false means
+  // either clear ground or inside one of the 4 gaps.
+  function trackBarrierBlocked(x, z) {
+    const ax = Math.abs(x), az = Math.abs(z);
+    const halfThick = TRACK_BARRIER_THICK / 2 + 0.6; // a little extra so the car can't clip through the wall
+
+    // near a corner, "distance from the centre" follows a circular arc
+    // instead of the flat square — see TRACK_CORNER_OFFSET above
+    if (ax > TRACK_CORNER_OFFSET && az > TRACK_CORNER_OFFSET) {
+      const dx = ax - TRACK_CORNER_OFFSET, dz = az - TRACK_CORNER_OFFSET;
+      const dist = TRACK_CORNER_OFFSET + Math.hypot(dx, dz);
+      return Math.abs(dist - TRACK_INNER) < halfThick || Math.abs(dist - TRACK_OUTER) < halfThick;
+      // corners never have gates — the 4 entrances all sit at the middle of a straight side
+    }
+
+    const cheb = Math.max(ax, az);
+    const onInnerWall = Math.abs(cheb - TRACK_INNER) < halfThick;
+    const onOuterWall = Math.abs(cheb - TRACK_OUTER) < halfThick;
+    if (!onInnerWall && !onOuterWall) return false;
+    // whichever of |x| or |z| is bigger tells us which side of the square
+    // we're on; the OTHER coordinate is how far we are from that side's
+    // midpoint, which is where every gate is centred
+    const along = ax >= az ? z : x;
+    return Math.abs(along) > TRACK_GATE_HALF;
+  }
+
+  // Checks a point against every chicane wall (see the `chicanes` array up
+  // top) using the same local "how far along, how far across" projection
+  // ramps use to test their own rectangle.
+  function chicaneBlocked(x, z) {
+    for (const c of chicanes) {
+      const fx = Math.sin(c.angle), fz = Math.cos(c.angle);
+      const px = Math.cos(c.angle), pz = -Math.sin(c.angle);
+      const dx = x - c.cx, dz = z - c.cz;
+      const along = dx * fx + dz * fz;
+      const across = dx * px + dz * pz;
+      if (Math.abs(along) <= c.length / 2 + 0.6 && Math.abs(across) <= c.thick / 2 + 0.6) return true;
+    }
+    return false;
+  }
+
+  // A ramp's sloped top is fine to drive up smoothly from the low end — its
+  // height increases gradually as you climb. But step onto it from the side
+  // or the tall back wall and the height would jump up almost instantly.
+  // We use exactly that difference to tell "climbing the slope" (allowed)
+  // apart from "driving into a solid wall" (blocked).
+  function rampWallBlocks(prevX, prevZ, candX, candZ) {
+    for (const r of ramps) {
+      const newH = rampHeightAt(r, candX, candZ);
+      if (newH === null) continue; // candidate spot isn't on this ramp at all
+      const prevH = rampHeightAt(r, prevX, prevZ);
+      const baseH = prevH !== null ? prevH : 0; // ground is flat (0) just outside every ramp
+      if (newH - baseH > RAMP_MAX_CLIMB) return true;
+    }
+    return false;
+  }
+
+  // Same height formula as rampHeightAt, but clamps the sample point to stay
+  // inside the ramp's own rectangle first. Used only for tilt sampling (see
+  // below) so a sample point just past a ramp's side or back wall can never
+  // "peek through" into unrelated terrain on the other side and report a
+  // huge fake cliff — that was the old bug that flipped the car sideways
+  // when driving near the edge of a ramp.
+  function rampHeightClamped(r, x, z) {
+    const fx = Math.sin(r.angle), fz = Math.cos(r.angle);
+    const px = Math.cos(r.angle), pz = -Math.sin(r.angle);
+    const dx = x - r.cx, dz = z - r.cz;
+    let lx = dx * fx + dz * fz;
+    let lz = dx * px + dz * pz;
+    lx = THREE.MathUtils.clamp(lx, -r.length / 2, r.length / 2);
+    lz = THREE.MathUtils.clamp(lz, -r.width / 2, r.width / 2);
+    const t = (lx + r.length / 2) / r.length;
+    return t * r.height;
+  }
+
+  // which ramp (if any) is this point sitting on top of? Used both for tilt
+  // sampling and for figuring out how steep a launch boost to give the car
+  // the instant it drives off a ramp's high edge.
+  function rampAt(x, z) {
+    for (const r of ramps) {
+      if (rampHeightAt(r, x, z) !== null) return r;
+    }
+    return null;
+  }
+
+  // Checks the candidate position against every tree/rock/crate/etc. Heavy
+  // ones don't move: a dead-straight hit stops the car cold, a glancing
+  // hit deflects it like a ball bouncing off a wall. Light ones get shoved
+  // out of the way instead, mostly in the direction the car was actually
+  // travelling (not just straight away from their centre — that's what
+  // makes the push feel like a real hit instead of an explosion).
+  // moveFx/moveFz is the car's actual direction of travel (which can be
+  // different from where it's pointing, e.g. mid-drift).
+  function resolveObstacleCollisions(candX, candZ, moveFx, moveFz) {
+    for (const obs of obstacles) {
+      const dx = candX - obs.x, dz = candZ - obs.z;
+      const dist = Math.hypot(dx, dz);
+      const minDist = CAR_RADIUS + obs.radius;
+      if (dist >= minDist || dist < 1e-4) continue; // not touching this one
+
+      const nx = dx / dist, nz = dz / dist; // points from the obstacle out to the car
+
+      if (obs.heavy) {
+        const headOn = -(moveFx * nx + moveFz * nz); // 1 = dead centre, 0 = glancing
+        if (headOn > HEAVY_HEADON) {
+          state.speed *= -0.12; // straight-on: stop cold, tiny recoil backwards
+          crashSoundStrength = Math.max(crashSoundStrength, 0.8 + 0.2 * Math.max(0, headOn));
+        } else {
+          // glancing hit: reflect the car's travel direction off the obstacle,
+          // like a ball bouncing off a wall, and bleed off some speed in the hit
+          const into = moveFx * nx + moveFz * nz;
+          const rfx = moveFx - 2 * into * nx, rfz = moveFz - 2 * into * nz;
+          state.heading = Math.atan2(rfx, rfz);
+          state.speed *= 0.5;
+          crashSoundStrength = Math.max(crashSoundStrength, 0.3 + 0.2 * Math.max(0, headOn));
+        }
+        state.driftAngle = 0; // a solid hit always catches any slide you were in
+      } else {
+        // light obstacle: shove it mostly along the car's own direction of
+        // travel, blended with a little bit of "straight away from the hit
+        // point" so off-centre taps still glance off at a believable angle
+        const pushSpeed = THREE.MathUtils.clamp(Math.abs(state.speed) * 0.5, 2, 10);
+        const blend = 0.65; // how much of the push follows the car vs. the impact normal
+        let pushX = moveFx * blend + nx * (1 - blend);
+        let pushZ = moveFz * blend + nz * (1 - blend);
+        const pushLen = Math.hypot(pushX, pushZ) || 1;
+        obs.vx = (pushX / pushLen) * pushSpeed;
+        obs.vz = (pushZ / pushLen) * pushSpeed;
+        state.speed *= 0.92;
+      }
+      // push the car back out so it isn't left sitting inside the obstacle
+      candX = obs.x + nx * minDist;
+      candZ = obs.z + nz * minDist;
+    }
+    return { x: candX, z: candZ };
+  }
+
+  function updateCar(dt) {
+    crashSoundStrength = 0; // cleared every frame; collisions below set it again if one happens THIS frame
+
+    // if we're grounded on a ramp right now, remember which one — if this
+    // frame's movement carries us off its high edge, we use this to give
+    // the car a proper launch (see the vertical physics section below)
+    const rampBeforeMove = state.grounded ? rampAt(state.x, state.z) : null;
+
+    // steering — reduced authority at low speed, reversed when reversing
+    const speedFactor = THREE.MathUtils.clamp(Math.abs(state.speed) / 9, 0.18, 1);
+    const turnDir = (isDown('a', 'arrowleft') ? 1 : 0) - (isDown('d', 'arrowright') ? 1 : 0);
+    const reverseSign = state.speed < -0.2 ? -1 : 1;
+    state.heading += turnDir * TURN_RATE * speedFactor * reverseSign * dt;
+ 
+    // acceleration / braking
+    const throttle = isDown('w', 'arrowup') ? 1 : 0;
+    const brakeRev = isDown('s', 'arrowdown') ? 1 : 0;
+    const handbrake = isDown(' ');
+
+    // drifting — hold the handbrake while turning at speed and the tail
+    // steps out: the car keeps FACING (state.heading) the way you steer it,
+    // but its actual direction of TRAVEL lags behind by state.driftAngle,
+    // so it slides sideways through the corner instead of gripping through it.
+    const isDrifting = handbrake && turnDir !== 0 && Math.abs(state.speed) > DRIFT_MIN_SPEED;
+    const targetDrift = isDrifting ? turnDir * MAX_DRIFT_ANGLE : 0;
+    const driftRate = isDrifting ? DRIFT_ENTER_RATE : DRIFT_EXIT_RATE;
+    const driftEase = 1 - Math.exp(-driftRate * dt);
+    state.driftAngle += (targetDrift - state.driftAngle) * driftEase;
+
+    if (throttle) state.speed += ACCEL * dt;
+    if (brakeRev) state.speed -= BRAKE_ACCEL * dt;
+    if (handbrake) {
+      // sliding through a drift bleeds off speed gently; standing on the
+      // handbrake with the wheels straight is a proper emergency stop
+      const decayRate = isDrifting ? 1.5 : 4;
+      state.speed *= Math.max(0, 1 - decayRate * dt);
+    }
+ 
+    // drag / friction
+    if (!throttle && !brakeRev) {
+      const sign = Math.sign(state.speed);
+      state.speed -= sign * DRAG * dt;
+      if (Math.sign(state.speed) !== sign) state.speed = 0;
+    }
+    state.speed = THREE.MathUtils.clamp(state.speed, MAX_REVERSE, MAX_SPEED);
+ 
+    // try moving to a new spot, then see what's in the way before committing.
+    // we travel along travelHeading (facing direction minus the drift slip),
+    // not state.heading directly, so a drift actually carries the car sideways.
+    const travelHeading = state.heading - state.driftAngle;
+    const moveFx = Math.sin(travelHeading), moveFz = Math.cos(travelHeading);
+    let newX = state.x + moveFx * state.speed * dt;
+    let newZ = state.z + moveFz * state.speed * dt;
+
+    if (state.grounded && rampWallBlocks(state.x, state.z, newX, newZ)) {
+      newX = state.x; newZ = state.z; // flat wall — can't drive through it
+      if (Math.abs(state.speed) > 3) crashSoundStrength = Math.max(crashSoundStrength, 0.5);
+      state.speed *= -0.2;
+      state.driftAngle = 0; // hitting a wall catches any slide you were in
+    }
+
+    // the race track's own low barrier — solid everywhere except the 4
+    // entrance gaps. Only checked near ground level so a car genuinely
+    // flying high through the air (off one of the big ramps, say) can
+    // still sail clean over a low wall instead of bumping an invisible
+    // ceiling.
+    if (state.y < TRACK_BARRIER_H + 0.5 && trackBarrierBlocked(newX, newZ)) {
+      newX = state.x; newZ = state.z;
+      if (Math.abs(state.speed) > 3) crashSoundStrength = Math.max(crashSoundStrength, 0.45);
+      state.speed *= -0.2;
+      state.driftAngle = 0;
+    }
+
+    // chicane walls on the track — same idea, just a smaller solid zone
+    if (state.y < TRACK_BARRIER_H + 0.5 && chicaneBlocked(newX, newZ)) {
+      newX = state.x; newZ = state.z;
+      if (Math.abs(state.speed) > 3) crashSoundStrength = Math.max(crashSoundStrength, 0.45);
+      state.speed *= -0.2;
+      state.driftAngle = 0;
+    }
+
+    const resolved = resolveObstacleCollisions(newX, newZ, moveFx, moveFz);
+    state.x = resolved.x;
+    state.z = resolved.z;
+ 
+    // perimeter barrier — hard stop at the wall, with a little impact thud
+    const clampedX = THREE.MathUtils.clamp(state.x, -BARRIER_LIMIT, BARRIER_LIMIT);
+    const clampedZ = THREE.MathUtils.clamp(state.z, -BARRIER_LIMIT, BARRIER_LIMIT);
+    if (clampedX !== state.x || clampedZ !== state.z) {
+      if (Math.abs(state.speed) > 3) crashSoundStrength = Math.max(crashSoundStrength, 0.4);
+      state.speed *= 0.45;
+    }
+    state.x = clampedX;
+    state.z = clampedZ;
+ 
+    // vertical physics: follow terrain while grounded, free-fall otherwise
+    const targetY = getGroundHeight(state.x, state.z);
+    if (state.grounded) {
+      if (state.y - targetY <= MAX_STEP_DOWN) {
+        state.y = targetY;
+        state.velY = 0;
+      } else {
+        state.grounded = false;
+        // driving off the high edge of a ramp launches you UP, not just
+        // forward — a real car climbing an incline at speed has some of its
+        // motion already pointed upward, the ramp just lets it leave the
+        // ground entirely. We rebuild that from the ramp's own slope angle.
+        if (rampBeforeMove) {
+          const slopeAngle = Math.atan2(rampBeforeMove.height, rampBeforeMove.length);
+          state.velY = Math.max(0, state.speed) * Math.sin(slopeAngle) * RAMP_LAUNCH_BOOST;
+        }
+      }
+    }
+    if (!state.grounded) {
+      state.velY -= GRAVITY * dt;
+      state.y += state.velY * dt;
+      if (state.y <= targetY) {
+        state.y = targetY;
+        state.velY = 0;
+        state.grounded = true;
+      }
+    }
+ 
+    // landed deep in a dirt pit after a missed jump — give a heads-up, but
+    // no auto-teleport, the player just drives back up the slope themselves
+    if (state.grounded && !state.wasGrounded && state.y < PIT_FLOOR_DEPTH + 1.5) {
+      showMessage("Stuck in the dirt — find the slope and drive out!", 2200);
+    }
+    state.wasGrounded = state.grounded;
+
+    // tilt the car's body to match the ground it's sitting on (e.g. nose up
+    // a ramp), levelling back out smoothly whenever it's airborne
+    let targetPitch = 0, targetRoll = 0;
+    if (state.grounded) {
+      // if we're currently on top of a ramp, sample (and clamp) within that
+      // SAME ramp's own surface instead of the raw world — otherwise a
+      // sample point near the ramp's side or back wall can "peek through"
+      // into unrelated terrain on the other side and report a huge fake
+      // cliff, which used to flip the car sideways near a ramp's edges.
+      const onRamp = rampAt(state.x, state.z);
+      const sampleHeight = onRamp
+        ? (sx, sz) => rampHeightClamped(onRamp, sx, sz)
+        : getGroundHeight;
+
+      const curFx = Math.sin(state.heading), curFz = Math.cos(state.heading);
+      const curRx = Math.cos(state.heading), curRz = -Math.sin(state.heading);
+      const hAhead = sampleHeight(state.x + curFx * TILT_SAMPLE_DIST, state.z + curFz * TILT_SAMPLE_DIST);
+      const hBack  = sampleHeight(state.x - curFx * TILT_SAMPLE_DIST, state.z - curFz * TILT_SAMPLE_DIST);
+      targetPitch = Math.atan2(hAhead - hBack, TILT_SAMPLE_DIST * 2);
+      const hRight = sampleHeight(state.x + curRx * TILT_SAMPLE_DIST, state.z + curRz * TILT_SAMPLE_DIST);
+      const hLeft  = sampleHeight(state.x - curRx * TILT_SAMPLE_DIST, state.z - curRz * TILT_SAMPLE_DIST);
+      targetRoll = Math.atan2(hRight - hLeft, TILT_SAMPLE_DIST * 2);
+
+      // belt-and-braces: never let any sampling oddity tip the car past a
+      // physically sane angle
+      targetPitch = THREE.MathUtils.clamp(targetPitch, -TILT_MAX_ANGLE, TILT_MAX_ANGLE);
+      targetRoll = THREE.MathUtils.clamp(targetRoll, -TILT_MAX_ANGLE, TILT_MAX_ANGLE);
+    }
+    const tiltEase = 1 - Math.exp(-TILT_EASE_RATE * dt);
+    state.pitch += (targetPitch - state.pitch) * tiltEase;
+    state.roll += (targetRoll - state.roll) * tiltEase;
+ 
+    // apply to mesh
+    car.position.set(state.x, state.y, state.z);
+    car.rotation.y = state.heading;
+    car.rotation.x = -state.pitch;                          // real terrain-based pitch
+    car.rotation.z = state.roll - turnDir * speedFactor * 0.05; // terrain roll + a little lean into turns
+
+    // spin the wheels to match how fast (and which way) we're travelling
+    const wheelSpin = (state.speed * dt) / WHEEL_RADIUS;
+    car.userData.wheels.forEach((wg) => { wg.rotation.x += wheelSpin; });
+  }
+ 
+  /* ============================================================
+     SOUND — a tiny Web Audio "engine", a drift hiss, and a crash thump.
+     Every sound here is built on the fly out of oscillators and noise —
+     there are no sound files to load, so the whole game still fits in one
+     file. Browsers won't let a page make noise until the player has
+     actually clicked something, so we only create the AudioContext once
+     the Start button is pressed (see the very bottom of this file).
+     ============================================================ */
+
+  let audioCtx = null;
+  let masterGain = null;
+  let engineOsc = null, engineFilter = null, engineGain = null;
+  let driftNoiseGain = null;
+  let crashSoundStrength = 0; // updateCar() sets this when a hit happens; updateAudio() reads it
+  let crashCooldown = 0;      // stops a long scrape from machine-gunning the crash sound every frame
+
+  // a short buffer of pure static — used (filtered down) for both the
+  // looping drift hiss and the one-shot crash noise burst
+  function buildNoiseBuffer(ctx, seconds) {
+    const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * seconds), ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1; // just texture, not gameplay, so plain Math.random() is fine here
+    return buffer;
+  }
+
+  function initAudio() {
+    if (audioCtx) return; // already set up — don't do it twice
+    try {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return;
+      audioCtx = new AudioCtor();
+
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.5;
+      masterGain.connect(audioCtx.destination);
+
+      // engine: one steady buzzing oscillator whose pitch, brightness and
+      // volume all rise together with speed — no need for more than one
+      // to sound like an engine revving
+      engineOsc = audioCtx.createOscillator();
+      engineOsc.type = 'sawtooth';
+      engineOsc.frequency.value = 70;
+      engineFilter = audioCtx.createBiquadFilter();
+      engineFilter.type = 'lowpass';
+      engineFilter.frequency.value = 500;
+      engineGain = audioCtx.createGain();
+      engineGain.gain.value = 0.05;
+      engineOsc.connect(engineFilter);
+      engineFilter.connect(engineGain);
+      engineGain.connect(masterGain);
+      engineOsc.start();
+
+      // drift: a looping hiss of filtered static, silent until updateAudio()
+      // fades it in while the car is actually sliding
+      const driftNoise = audioCtx.createBufferSource();
+      driftNoise.buffer = buildNoiseBuffer(audioCtx, 2);
+      driftNoise.loop = true;
+      const driftFilter = audioCtx.createBiquadFilter();
+      driftFilter.type = 'bandpass';
+      driftFilter.frequency.value = 1800;
+      driftFilter.Q.value = 0.8;
+      driftNoiseGain = audioCtx.createGain();
+      driftNoiseGain.gain.value = 0;
+      driftNoise.connect(driftFilter);
+      driftFilter.connect(driftNoiseGain);
+      driftNoiseGain.connect(masterGain);
+      driftNoise.start();
+    } catch (e) {
+      audioCtx = null; // if anything about audio fails, just play silently — never break the game over a sound
+    }
+  }
+
+  // one crash "hit": a short burst of filtered noise plus a low thud that
+  // drops in pitch, both fading out fast — strength (0-1) scales how loud
+  function playCrash(strength) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = buildNoiseBuffer(audioCtx, 0.35);
+    const noiseFilter = audioCtx.createBiquadFilter();
+    noiseFilter.type = 'lowpass';
+    noiseFilter.frequency.value = 1400;
+    const noiseGain = audioCtx.createGain();
+    noiseGain.gain.value = 1.1 * strength; // louder crash — was 0.5
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    noise.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(masterGain);
+    noise.start(now);
+    noise.stop(now + 0.4);
+
+    const thud = audioCtx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(140, now);
+    thud.frequency.exponentialRampToValueAtTime(35, now + 0.25);
+    const thudGain = audioCtx.createGain();
+    thudGain.gain.value = 1.3 * strength; // louder thud — was 0.6
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    thud.connect(thudGain);
+    thudGain.connect(masterGain);
+    thud.start(now);
+    thud.stop(now + 0.4);
+  }
+
+  function updateAudio(dt) {
+    if (!audioCtx) return;
+
+    // engine note + volume climb together with speed
+    const speedFrac = Math.min(Math.abs(state.speed) / MAX_SPEED, 1);
+    engineOsc.frequency.value = 70 + speedFrac * 260;
+    engineFilter.frequency.value = 500 + speedFrac * 2500;
+    engineGain.gain.value = 0.05 + speedFrac * 0.12;
+
+    // drift hiss eases in while sliding, eases back out the moment grip returns
+    const sliding = state.grounded && Math.abs(state.driftAngle) > 0.05 && Math.abs(state.speed) > 4;
+    const driftTarget = sliding ? 0.18 : 0;
+    driftNoiseGain.gain.value += (driftTarget - driftNoiseGain.gain.value) * Math.min(1, 10 * dt);
+
+    // crash sound, with a short cooldown so scraping along something for a
+    // whole second doesn't fire off dozens of crash sounds back to back
+    crashCooldown -= dt;
+    if (crashSoundStrength > 0 && crashCooldown <= 0) {
+      playCrash(Math.min(1, crashSoundStrength));
+      crashCooldown = 0.18;
+    }
+  }
+
+  /* ---------- chase camera ---------- */
+ 
+  const camOffset = new THREE.Vector3();
+  const camTarget = new THREE.Vector3();
+  function updateCamera(dt) {
+    const fx = Math.sin(state.heading), fz = Math.cos(state.heading);
+    const camDist = 8.5, camHeight = 4.2;
+    camOffset.set(state.x - fx * camDist, state.y + camHeight, state.z - fz * camDist);
+    const lerpAmt = 1 - Math.exp(-6 * dt);
+    camera.position.lerp(camOffset, lerpAmt);
+ 
+    camTarget.set(state.x + fx * 3, state.y + 1.3, state.z + fz * 3);
+    const lookTarget = camera.userData.look || camTarget.clone();
+    lookTarget.lerp(camTarget, 1 - Math.exp(-8 * dt));
+    camera.userData.look = lookTarget;
+    camera.lookAt(lookTarget);
+  }
+ 
+  /* ============================================================
+     MAIN LOOP
+     ============================================================ */
+ 
+  const speedEl = document.getElementById('speedVal');
+  const clock = new THREE.Clock();
+  let running = false;
+
+  // gentle bobbing animation for every lake's water surface
+  function updateWater() {
+    waterMeshes.forEach((m, i) => {
+      m.position.y = m.userData.baseY + Math.sin(clock.elapsedTime * 1.3 + i * 2) * 0.05;
+    });
+  }
+
+  // slides any knocked-aside light obstacles to a stop, with a bit of
+  // tumble for fun — heavy obstacles never move, so they're skipped
+  const rollAxis = new THREE.Vector3(); // reused each frame to avoid creating garbage
+  const rollQuat = new THREE.Quaternion();
+
+  function updateObstacles(dt) {
+    for (const obs of obstacles) {
+      if (obs.heavy || !obs.mesh) continue;
+      const speed = Math.hypot(obs.vx, obs.vz);
+      if (speed < 0.02) { obs.vx = 0; obs.vz = 0; continue; }
+      const newSpeed = Math.max(0, speed - LIGHT_PUSH_FRICTION * dt);
+      const scale = newSpeed / speed;
+      obs.vx *= scale; obs.vz *= scale;
+      const moveDist = speed * dt; // how far it actually travelled this frame
+      obs.x += obs.vx * dt;
+      obs.z += obs.vz * dt;
+      obs.mesh.position.x = obs.x;
+      obs.mesh.position.z = obs.z;
+
+      if (obs.rolls) {
+        // true rolling: spin around a horizontal axis at right angles to the
+        // direction of travel, the same way a real ball or barrel would, so
+        // it looks like it's actually rolling forward rather than spinning
+        // in place like a top
+        rollAxis.set(obs.vz, 0, -obs.vx).normalize();
+        rollQuat.setFromAxisAngle(rollAxis, moveDist / obs.rollRadius);
+        obs.mesh.quaternion.premultiply(rollQuat);
+      } else {
+        // boxy/cylindrical things don't roll — just a light skid-spin
+        obs.mesh.rotation.y += newSpeed * dt * 0.6;
+      }
+    }
+  }
+
+  // stamps a pair of skid marks under the rear wheels while the car is
+  // actively sliding through a drift
+  function updateSkidMarks(dt) {
+    const sliding = state.grounded && Math.abs(state.driftAngle) > 0.05 && Math.abs(state.speed) > 4;
+    if (!sliding) { skidMarkTimer = 0; return; }
+    skidMarkTimer += dt;
+    if (skidMarkTimer < SKID_MARK_INTERVAL) return;
+    skidMarkTimer = 0;
+
+    const fX = Math.sin(state.heading), fZ = Math.cos(state.heading);
+    const rX = Math.cos(state.heading), rZ = -Math.sin(state.heading);
+    const REAR_Z = -1.3; // matches the rear wheel offset from buildCar()
+    [-0.98, 0.98].forEach((localX) => {
+      const wx = state.x + localX * rX + REAR_Z * fX;
+      const wz = state.z + localX * rZ + REAR_Z * fZ;
+      const mark = skidMarks[skidMarkNext];
+      skidMarkNext = (skidMarkNext + 1) % skidMarks.length;
+      mark.position.set(wx, getGroundHeight(wx, wz) + 0.02, wz);
+      mark.rotation.z = state.heading; // a flat rectangle looks the same either way round, so no need to fuss over direction
+      mark.visible = true;
+    });
+  }
+
+  function tick() {
+    requestAnimationFrame(tick);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    if (!running) return;
+ 
+    updateCar(dt);
+    updateCamera(dt);
+    updateWater();
+    updateObstacles(dt);
+    updateSkidMarks(dt);
+    updateAudio(dt);
+ 
+    speedEl.textContent = Math.max(0, Math.round(state.speed * 3.1)).toString();
+ 
+    renderer.render(scene, camera);
+  }
+ 
+  // render one static frame behind the start screen before launch
+  state.y = getGroundHeight(state.x, state.z);
+  car.position.set(state.x, state.y, state.z);
+  updateCamera(1);
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+ 
+  document.getElementById('startBtn').addEventListener('click', () => {
+    document.getElementById('startScreen').style.opacity = '0';
+    setTimeout(() => { document.getElementById('startScreen').style.display = 'none'; }, 650);
+    running = true;
+    initAudio(); // browsers require a real click before any sound can play
+    clock.getDelta(); // discard the idle time spent on the start screen
+  });
+ 
+})();
+</script>
+</body>
+</html>
